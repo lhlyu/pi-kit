@@ -76,6 +76,7 @@ function harness(t: TestContext, mode: ExtensionContext['mode'] = 'tui') {
     } as unknown as ExtensionContext
 
     piKit(pi)
+    t.after(() => handlers.get('session_shutdown')?.({}, ctx))
 
     return {
         handlers,
@@ -134,10 +135,36 @@ test('工厂只注册必要事件，不启动计时器或提供配置命令', (t
     h.emit('session_start')
     assert.equal(
         h.updates.at(-1),
-        '⚡️\u00a0TPS: -- tok/s 🚀\u00a0TTFT: -- ⌛️\u00a0TS: 0s',
+        '⚡️\u00a0TPS: -- tok/s\u00a0\u00a0\u00a0\u00a0 🚀\u00a0TTFT: --\u00a0\u00a0\u00a0\u00a0 ⌛️\u00a0TS: 0s',
     )
     h.tick(5_000)
     assert.equal(h.updates.length, 1)
+})
+
+test('空闲或结束后调整终端宽度立即重排，重复初始化和关闭不残留尺寸监听', (t) => {
+    const listeners = process.stdout.listenerCount('resize')
+    const h = harness(t)
+    assert.equal(process.stdout.listenerCount('resize'), listeners)
+    h.emit('session_start')
+    h.emit('session_start')
+    assert.equal(process.stdout.listenerCount('resize'), listeners + 1)
+    h.setColumns(20)
+    process.stdout.emit('resize')
+    assert.equal(h.updates.at(-1), 'TS: 0s')
+    assert.equal(h.intervals.mock.callCount(), 0)
+
+    h.emit('agent_start')
+    h.tick(2_000)
+    h.emit('agent_settled')
+    h.setColumns(80)
+    process.stdout.emit('resize')
+    assert.match(h.updates.at(-1)!, /⚡️.*TTFT:.*TS: 2s$/u)
+    assert.equal(h.intervals.mock.callCount(), 1)
+    h.emit('session_shutdown')
+    assert.equal(process.stdout.listenerCount('resize'), listeners)
+    const count = h.updates.length
+    process.stdout.emit('resize')
+    assert.equal(h.updates.length, count)
 })
 
 test('依次显示模型等待、生成和命令耗时，工具结束后清除', (t) => {
@@ -145,30 +172,30 @@ test('依次显示模型等待、生成和命令耗时，工具结束后清除',
     h.emit('agent_start')
     h.emit('turn_start')
     h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', / │ 等待模型响应 · 1s$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 等待模型响应\s+· 1s\s*$/)
 
     h.emit('message_update', {
         assistantMessageEvent: { type: 'toolcall_delta', delta: 'x' },
     })
     h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', / │ 模型生成中 · 1s$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 模型生成中\s+· 1s\s*$/)
     h.emit('message_end', { message: { role: 'assistant' } })
     h.emit('tool_execution_start', {
         toolCallId: 'bash-1',
         toolName: 'bash',
         args: { command: 'npm test' },
     })
-    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 npm test · 0s$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 npm test\s+· 0s\s*$/)
     h.tick(42_000)
     assert.match(
         h.updates.at(-1) ?? '',
-        /^⚡️.*TPS: .*TTFT: .*TS: 44s │ 正在运行 npm test · 42s$/,
+        /^⚡️.*TPS: .*TTFT: .*TS: 44s\s+│ 正在运行 npm test\s+· 42s\s*$/,
     )
 
     h.emit('tool_execution_end', { toolCallId: 'bash-1', isError: true })
     assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 44s$/)
     h.emit('turn_start')
-    assert.match(h.updates.at(-1) ?? '', / │ 等待模型响应 · 0s$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 等待模型响应\s+· 0s\s*$/)
     h.emit('agent_settled', { aborted: true })
     assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 44s$/)
 })
@@ -193,15 +220,15 @@ test('并行和嵌套调用显示仍在运行的工具，收起长命令', (t) =
     })
     assert.match(
         h.updates.at(-1) ?? '',
-        / │ 正在运行 npm test && echo a-very… · 0s$/,
+        / │ 正在运行 npm test && echo a-very…\s+· 0s\s*$/,
     )
     h.emit('tool_execution_start', { toolCallId: 'read-1', toolName: 'read' })
-    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 read · 0s$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 read\s+· 0s\s*$/)
     h.emit('tool_execution_end', { toolCallId: 'parent/1' })
-    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 read · 0s$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 read\s+· 0s\s*$/)
     h.tick(1_000)
     h.emit('tool_execution_end', { toolCallId: 'read-1' })
-    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 codemode · 2s$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 codemode\s+· 2s\s*$/)
 
     h.emit('agent_settled', { aborted: true })
     assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 2s$/)
@@ -226,7 +253,7 @@ test('缩窄终端后收起命令预览，保留行尾计时', (t) => {
     h.tick(42_000)
     const wide = h.updates.at(-1) ?? ''
     assert.ok(visibleWidth(wide) <= 80)
-    assert.match(wide, /TS: 42s │ 正在运行 npm test.*… · 42s$/)
+    assert.match(wide, /TS: 42s\s+│ 正在运行 npm test.*…\s+· 42s\s*$/)
 
     h.setColumns(60)
     h.emit('tool_execution_start', null)
@@ -234,7 +261,58 @@ test('缩窄终端后收起命令预览，保留行尾计时', (t) => {
     h.tick(1_000)
     const narrow = h.updates.at(-1) ?? ''
     assert.ok(visibleWidth(narrow) <= 60)
-    assert.match(narrow, /TS: 43s │ npm test.*… · 43s$/)
+    assert.match(narrow, /TS: 43s\s+│ npm test.*…\s+· 43s\s*$/)
+})
+
+test('等待、生成和工具阶段切换，以及秒数位数变化时，状态与计时保持列对齐', (t) => {
+    const h = harness(t)
+    h.emit('agent_start')
+    h.emit('turn_start')
+    const lines = [h.updates.at(-1)!]
+    h.tick(9_000)
+    lines.push(h.updates.at(-1)!)
+    h.emit('message_update', {
+        assistantMessageEvent: { type: 'text_delta', delta: 'hello' },
+    })
+    h.tick(1_000)
+    lines.push(h.updates.at(-1)!)
+    h.emit('tool_execution_start', {
+        toolCallId: 'bash-1',
+        toolName: 'bash',
+        args: { command: 'npm test' },
+    })
+    lines.push(h.updates.at(-1)!)
+    h.tick(60_000)
+    lines.push(h.updates.at(-1)!)
+    const positions = (line: string) =>
+        ['TTFT:', 'TS:', '│', '·'].map((label) =>
+            visibleWidth(line.slice(0, line.indexOf(label))),
+        )
+    for (const line of lines) {
+        assert.deepEqual(positions(line), positions(lines[0]!))
+        assert.ok(visibleWidth(line) <= 120)
+    }
+})
+
+test('运行中缩窄和恢复终端，优先保留指标与耗时且不会新增刷新计时器', (t) => {
+    const h = harness(t)
+    h.emit('agent_start')
+    h.emit('tool_execution_start', {
+        toolCallId: 'bash-1',
+        toolName: 'bash',
+        args: { command: 'npm test && echo 一二三四五六七八九十' },
+    })
+    for (const width of [120, 80, 60, 48, 35, 28, 20, 12, 120]) {
+        h.setColumns(width)
+        h.tick(1_000)
+        const line = h.updates.at(-1)!
+        assert.ok(visibleWidth(line) <= width, `${width}: ${line}`)
+        assert.match(line, /TS: \d+s/)
+        if (width >= 28) assert.match(line, /TPS:/)
+        if (width >= 48) assert.match(line, /TTFT:/)
+    }
+    assert.equal(h.intervals.mock.callCount(), 1)
+    assert.match(h.updates.at(-1)!, /正在运行 npm test/)
 })
 
 test('等待首字时持续计时，结束后强制更新且停止计时器', (t) => {
@@ -254,7 +332,7 @@ test('等待首字时持续计时，结束后强制更新且停止计时器', (t
     h.emit('agent_settled')
     assert.equal(
         h.updates.at(-1),
-        '⚡️\u00a0TPS: 25.0 tok/s 🚀\u00a0TTFT: 0.00s ⌛️\u00a0TS: 3s',
+        '⚡️\u00a0TPS: 25.0 tok/s\u00a0\u00a0 🚀\u00a0TTFT: 0.00s\u00a0 ⌛️\u00a0TS: 3s',
     )
 
     const count = h.updates.length
@@ -317,7 +395,7 @@ test('文本、思考和工具参数都参与实时估算，工具结果和空 d
     h.emit('agent_settled')
     assert.equal(
         h.updates.at(-1),
-        '⚡️\u00a0TPS: -- tok/s 🚀\u00a0TTFT: 0.00s ⌛️\u00a0TS: 1s',
+        '⚡️\u00a0TPS: -- tok/s\u00a0\u00a0\u00a0\u00a0 🚀\u00a0TTFT: 0.00s\u00a0 ⌛️\u00a0TS: 1s',
     )
 })
 
@@ -434,7 +512,7 @@ test('会话关闭和重复关闭均可安全清理，后续会话不残留统�
     h.emit('session_start')
     assert.equal(
         h.updates.at(-1),
-        '⚡️\u00a0TPS: -- tok/s 🚀\u00a0TTFT: -- ⌛️\u00a0TS: 0s',
+        '⚡️\u00a0TPS: -- tok/s\u00a0\u00a0\u00a0\u00a0 🚀\u00a0TTFT: --\u00a0\u00a0\u00a0\u00a0 ⌛️\u00a0TS: 0s',
     )
 })
 
@@ -467,7 +545,7 @@ test('只有最终 usage 的消息也参与统计，不会漏掉 token', (t) => 
     h.emit('agent_settled')
     assert.equal(
         h.updates.at(-1),
-        '⚡️\u00a0TPS: 25.0 tok/s 🚀\u00a0TTFT: -- ⌛️\u00a0TS: 3s',
+        '⚡️\u00a0TPS: 25.0 tok/s\u00a0\u00a0 🚀\u00a0TTFT: --\u00a0\u00a0\u00a0\u00a0 ⌛️\u00a0TS: 3s',
     )
 })
 
@@ -475,43 +553,43 @@ test('TTFT 完整事件链：首次等待、首字冻结、后续等待保留、
     const h = harness(t)
     h.emit('agent_start')
     h.emit('turn_start')
-    assert.match(h.updates.at(-1) ?? '', /TTFT: -- ⌛️/)
+    assert.match(h.updates.at(-1) ?? '', /TTFT: --\s+⌛️/)
     h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', /TTFT: -- ⌛️/)
+    assert.match(h.updates.at(-1) ?? '', /TTFT: --\s+⌛️/)
     h.tick(230)
     h.emit('message_update', {
         assistantMessageEvent: { type: 'thinking_delta', delta: 'x' },
     })
-    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.23s ⌛️/)
+    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.23s\s+⌛️/)
     h.tick(2_000)
     h.emit('message_end', {
         message: { role: 'assistant', usage: { output: 50 } },
     })
     h.tick(5_000)
-    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.23s ⌛️/)
+    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.23s\s+⌛️/)
     h.emit('turn_start')
-    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.23s ⌛️/)
+    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.23s\s+⌛️/)
     h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.23s ⌛️/)
+    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.23s\s+⌛️/)
     h.emit('message_update', {
         assistantMessageEvent: { type: 'text_delta', delta: '' },
     })
-    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.23s ⌛️/)
+    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.23s\s+⌛️/)
     h.tick(500)
     h.emit('message_update', {
         assistantMessageEvent: { type: 'text_delta', delta: 'x' },
     })
-    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.50s ⌛️/)
+    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.50s\s+⌛️/)
     h.emit('message_end', {
         message: { role: 'assistant', usage: { output: 10 } },
     })
     h.emit('turn_start')
     h.tick(1_000)
     h.emit('agent_settled', { aborted: true })
-    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.50s ⌛️/)
+    assert.match(h.updates.at(-1) ?? '', /TTFT: 1\.50s\s+⌛️/)
     h.emit('agent_start')
     h.emit('turn_start')
-    assert.match(h.updates.at(-1) ?? '', /TTFT: -- ⌛️/)
+    assert.match(h.updates.at(-1) ?? '', /TTFT: --\s+⌛️/)
 })
 
 test('上一轮真正结束后，新请求会重置耗时和 TPS', (t) => {
@@ -523,7 +601,7 @@ test('上一轮真正结束后，新请求会重置耗时和 TPS', (t) => {
     h.emit('agent_start')
     assert.equal(
         h.updates.at(-1),
-        '⚡️\u00a0TPS: -- tok/s 🚀\u00a0TTFT: -- ⌛️\u00a0TS: 0s',
+        '⚡️\u00a0TPS: -- tok/s\u00a0\u00a0\u00a0\u00a0 🚀\u00a0TTFT: --\u00a0\u00a0\u00a0\u00a0 ⌛️\u00a0TS: 0s',
     )
     h.tick(1_000)
     assert.match(h.updates.at(-1) ?? '', /TS: 1s$/)
@@ -543,7 +621,7 @@ test('取消或报错后结算并停止计时器', (t) => {
     h.emit('agent_settled', { aborted: true })
     assert.equal(
         h.updates.at(-1),
-        '⚡️\u00a0TPS: -- tok/s 🚀\u00a0TTFT: -- ⌛️\u00a0TS: 2s',
+        '⚡️\u00a0TPS: -- tok/s\u00a0\u00a0\u00a0\u00a0 🚀\u00a0TTFT: --\u00a0\u00a0\u00a0\u00a0 ⌛️\u00a0TS: 2s',
     )
     const count = h.updates.length
     h.tick(10_000)
@@ -552,8 +630,11 @@ test('取消或报错后结算并停止计时器', (t) => {
 
 for (const mode of ['rpc', 'json', 'print'] as const) {
     test(`${mode} 模式不更新终端状态，也不启动计时器`, (t) => {
+        const listeners = process.stdout.listenerCount('resize')
         const h = harness(t, mode)
         h.emit('session_start')
+        assert.equal(process.stdout.listenerCount('resize'), listeners)
+        process.stdout.emit('resize')
         h.emit('agent_start')
         h.emit('turn_start')
         h.emit('message_start', { message: { role: 'assistant' } })
@@ -605,7 +686,7 @@ for (const type of ['text', 'thinking', 'toolcall']) {
         h.emit('agent_settled')
         assert.equal(
             h.updates.at(-1),
-            '⚡️\u00a0TPS: 7.1 tok/s 🚀\u00a0TTFT: 5.00s ⌛️\u00a0TS: 7s',
+            '⚡️\u00a0TPS: 7.1 tok/s\u00a0\u00a0\u00a0 🚀\u00a0TTFT: 5.00s\u00a0 ⌛️\u00a0TS: 7s',
         )
     })
 }
@@ -632,7 +713,7 @@ test('仅最终 usage 的消息以 turn_start 兜底，不漏算且排除工具�
     h.emit('agent_settled')
     assert.equal(
         h.updates.at(-1),
-        '⚡️\u00a0TPS: 25.0 tok/s 🚀\u00a0TTFT: -- ⌛️\u00a0TS: 12s',
+        '⚡️\u00a0TPS: 25.0 tok/s\u00a0\u00a0 🚀\u00a0TTFT: --\u00a0\u00a0\u00a0\u00a0 ⌛️\u00a0TS: 12s',
     )
 })
 
@@ -667,7 +748,7 @@ test('缺失或异常事件字段被忽略，不抛异常也不污染有效统�
     h.emit('agent_settled')
     assert.equal(
         h.updates.at(-1),
-        '⚡️\u00a0TPS: -- tok/s 🚀\u00a0TTFT: 1.00s ⌛️\u00a0TS: 2s',
+        '⚡️\u00a0TPS: -- tok/s\u00a0\u00a0\u00a0\u00a0 🚀\u00a0TTFT: 1.00s\u00a0 ⌛️\u00a0TS: 2s',
     )
 })
 
@@ -718,7 +799,7 @@ test('定时器中的主题异常被内部消化，后续轮次可以恢复', (t
     h.tick(1_000)
     assert.equal(
         h.updates.at(-1),
-        '⚡️\u00a0TPS: -- tok/s 🚀\u00a0TTFT: -- ⌛️\u00a0TS: 1s',
+        '⚡️\u00a0TPS: -- tok/s\u00a0\u00a0\u00a0\u00a0 🚀\u00a0TTFT: --\u00a0\u00a0\u00a0\u00a0 ⌛️\u00a0TS: 1s',
     )
     h.emit('agent_settled')
 })
@@ -748,7 +829,7 @@ test('关闭后的迟到事件不恢复状态或计时器，新会话仍可正�
     h.tick(1_000)
     assert.equal(
         h.updates.at(-1),
-        '⚡️\u00a0TPS: -- tok/s 🚀\u00a0TTFT: -- ⌛️\u00a0TS: 1s',
+        '⚡️\u00a0TPS: -- tok/s\u00a0\u00a0\u00a0\u00a0 🚀\u00a0TTFT: --\u00a0\u00a0\u00a0\u00a0 ⌛️\u00a0TS: 1s',
     )
     h.emit('agent_settled')
 })
@@ -973,7 +1054,7 @@ test('后台子任务运行期间 TS 继续计时，最后一个任务结束后�
     })
     h.emit('agent_settled')
     h.tick(2_000)
-    assert.match(h.updates.at(-1) ?? '', /TS: 3s │ 等待后台任务 · 2s$/)
+    assert.match(h.updates.at(-1) ?? '', /TS: 3s\s+│ 等待后台任务\s+· 2s\s*$/)
 
     h.emitEvent('subagent:async-complete', {
         id: 'run-1',
@@ -1060,7 +1141,7 @@ test('多个后台任务全部结束才冻结；其他会话的任务不影响�
         triggerTurn: false,
     })
     h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', /TS: 2s │ 等待后台任务 · 1s$/)
+    assert.match(h.updates.at(-1) ?? '', /TS: 2s\s+│ 等待后台任务\s+· 1s\s*$/)
     h.emitEvent('subagent:async-complete', {
         id: 'run-2',
         sessionId: 'session-1',
@@ -1155,7 +1236,7 @@ test('后台事件用会话文件路径标识时也能继续计时', (t) => {
     h.tick(1_000)
     h.emit('agent_settled')
     h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', /TS: 2s │ 等待后台任务 · 1s$/)
+    assert.match(h.updates.at(-1) ?? '', /TS: 2s\s+│ 等待后台任务\s+· 1s\s*$/)
     h.emitEvent('subagent:async-complete', {
         id: 'run-1',
         sessionId: '/tmp/session.jsonl',

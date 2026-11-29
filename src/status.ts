@@ -1,4 +1,5 @@
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent'
+import { truncateToWidth, visibleWidth } from '@earendil-works/pi-tui'
 import { estimateTokens, SlidingWindow } from './token-speed-window.ts'
 
 const COLORS = {
@@ -186,6 +187,7 @@ export function durationColor(ms: number): keyof typeof COLORS {
 export function renderStatus(
     snapshot: RoundSnapshot,
     theme: Pick<ExtensionContext['ui']['theme'], 'fg' | 'style'>,
+    columns = Infinity,
 ): string {
     const speed =
         typeof snapshot.tps === 'number' &&
@@ -196,10 +198,12 @@ export function renderStatus(
     const elapsedMs = Number.isFinite(snapshot.elapsedMs)
         ? Math.max(0, snapshot.elapsedMs)
         : 0
+    const compact = columns < 80
+    const tpsText = `${speed === undefined ? '--' : speed.toFixed(1)}${compact ? '' : ' tok/s'}`
     const tps =
         speed === undefined
-            ? theme.fg('dim', '-- tok/s')
-            : theme.style(`${speed.toFixed(1)} tok/s`, {
+            ? theme.fg('dim', tpsText)
+            : theme.style(tpsText, {
                   fg: COLORS[tpsColor(speed)],
               })
     const duration = theme.style(formatDuration(elapsedMs), {
@@ -217,7 +221,21 @@ export function renderStatus(
               })
             : theme.fg('dim', '--')
 
-    // 图标带变体选择符，确保各终端按 emoji 呈现而不是文本样式。
-    // Pi 页脚会合并普通空格，用一个不换行空格保留图标后的间距。
-    return `${theme.fg('dim', '⚡️\u00a0TPS:')} ${tps} ${theme.fg('dim', '🚀\u00a0TTFT:')} ${ttft} ${theme.fg('dim', '⌛️\u00a0TS:')} ${duration}`
+    // 不换行空格保留字段宽度，避免被 Pi 页脚合并，数值变化时后续指标不移位。
+    const pad = (text: string, width: number) =>
+        text + '\u00a0'.repeat(Math.max(0, width - visibleWidth(text)))
+    const label = (name: string, icon: string) =>
+        theme.fg('dim', compact ? `${name}:` : `${icon}\u00a0${name}:`)
+    const elapsed = `${label('TS', '⌛️')} ${duration}`
+    const speedField = `${label('TPS', '⚡️')} ${pad(tps, compact ? 6 : 12)}`
+    const latencyField = `${label('TTFT', '🚀')} ${pad(ttft, 6)}`
+    let status =
+        columns < 24
+            ? elapsed
+            : columns < 36
+              ? `${speedField} ${elapsed}`
+              : `${speedField} ${latencyField} ${elapsed}`
+    if (visibleWidth(status) > columns) status = `${speedField} ${elapsed}`
+    if (visibleWidth(status) > columns) status = elapsed
+    return truncateToWidth(status, Math.max(0, columns), '')
 }

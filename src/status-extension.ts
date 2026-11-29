@@ -48,22 +48,30 @@ function appendActivity(
     activity: Activity,
     now: number,
     isTool: boolean,
+    columns: number,
+    elapsedMs: number,
 ): string {
-    const duration = ` · ${formatDuration(now - activity.startedAt)}`
-    const columns = process.stdout.columns || Number(process.env.COLUMNS) || 80
-    const available =
-        columns - visibleWidth(metrics + ACTIVITY_SEPARATOR + duration)
-    if (available < 1) return metrics
+    const pad = (text: string, width: number) =>
+        text + '\u00a0'.repeat(Math.max(0, width - visibleWidth(text)))
+    const stableMetrics =
+        metrics +
+        '\u00a0'.repeat(Math.max(0, 6 - formatDuration(elapsedMs).length))
+    const duration = ` · ${pad(formatDuration(now - activity.startedAt), 6)}`
+    const available = Math.min(
+        visibleWidth(RUNNING_PREFIX) + TOOL_LABEL_LIMIT,
+        columns - visibleWidth(stableMetrics + ACTIVITY_SEPARATOR + duration),
+    )
+    if (available < 4) return metrics
 
     const prefix =
-        isTool &&
-        available >=
-            visibleWidth(RUNNING_PREFIX) +
-                Math.min(5, visibleWidth(activity.label))
+        isTool && columns >= 80 && available >= visibleWidth(RUNNING_PREFIX) + 5
             ? RUNNING_PREFIX
             : ''
-    const label = truncateLabel(prefix + activity.label, available)
-    return `${metrics}${ACTIVITY_SEPARATOR}${label}${duration}`
+    const label = pad(
+        truncateLabel(prefix + activity.label, available),
+        available,
+    )
+    return `${stableMetrics}${ACTIVITY_SEPARATOR}${label}${duration}`
 }
 
 export default function piKit(pi: ExtensionAPI): void {
@@ -231,19 +239,36 @@ export default function piKit(pi: ExtensionAPI): void {
             return
         }
         cancelPendingRender()
-        const metrics = renderStatus(stats.snapshot(now), ctx.ui.theme)
+        const width = process.stdout.columns || Number(process.env.COLUMNS)
+        const columns =
+            Number.isFinite(width) && width > 0 ? Math.floor(width) : 80
+        const snapshot = stats.snapshot(now)
+        const metrics = renderStatus(snapshot, ctx.ui.theme, columns)
         const tool = [...runningTools.values()].at(-1)
         const activity = tool ?? phase
         const status = activity
-            ? appendActivity(metrics, activity, now, tool !== undefined)
+            ? appendActivity(
+                  metrics,
+                  activity,
+                  now,
+                  tool !== undefined,
+                  columns,
+                  snapshot.elapsedMs,
+              )
             : metrics
         ctx.ui.setStatus(STATUS_KEY, status)
         lastRender = now
     }
 
+    const onResize = safely(() => {
+        if (lastCtx) render(lastCtx, true)
+    })
+
     pi.on(
         'session_start',
         safely((_event, ctx) => {
+            process.stdout.removeListener('resize', onResize)
+            if (ctx.mode === 'tui') process.stdout.on('resize', onResize)
             lastCtx = ctx
             stopTimer()
             clearWakeTimer()
@@ -414,6 +439,7 @@ export default function piKit(pi: ExtensionAPI): void {
     pi.on(
         'session_shutdown',
         safely((_event, ctx) => {
+            process.stdout.removeListener('resize', onResize)
             lastCtx = ctx
             isShutdown = true
             agentActive = false

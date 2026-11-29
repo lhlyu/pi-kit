@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { visibleWidth } from '@earendil-works/pi-tui'
 import {
     durationColor,
     formatDuration,
@@ -70,7 +71,7 @@ test('显示格式及数值颜色符合约定', () => {
 
     assert.equal(
         text,
-        '⚡️\u00a0TPS: 50.0 tok/s 🚀\u00a0TTFT: -- ⌛️\u00a0TS: 2m35s',
+        '⚡️\u00a0TPS: 50.0 tok/s\u00a0\u00a0 🚀\u00a0TTFT: --\u00a0\u00a0\u00a0\u00a0 ⌛️\u00a0TS: 2m35s',
     )
     assert.deepEqual(colors, [
         { kind: 'rgb', r: 34, g: 197, b: 94 },
@@ -97,7 +98,7 @@ test('使用带变体选择符的默认 emoji 图标，且一个不换行空格�
 
     assert.equal(
         footerText,
-        '⚡️\u00a0TPS: 197.2 tok/s 🚀\u00a0TTFT: -- ⌛️\u00a0TS: 40s',
+        '⚡️\u00a0TPS: 197.2 tok/s\u00a0 🚀\u00a0TTFT: --\u00a0\u00a0\u00a0\u00a0 ⌛️\u00a0TS: 40s',
     )
 })
 
@@ -276,7 +277,7 @@ test('显示层对无效 TPS 和耗时安全降级', () => {
         colors.length = 0
         assert.equal(
             renderStatus({ tps, elapsedMs: NaN }, theme),
-            '⚡️\u00a0TPS: -- tok/s 🚀\u00a0TTFT: -- ⌛️\u00a0TS: 0s',
+            '⚡️\u00a0TPS: -- tok/s\u00a0\u00a0\u00a0\u00a0 🚀\u00a0TTFT: --\u00a0\u00a0\u00a0\u00a0 ⌛️\u00a0TS: 0s',
         )
         assert.deepEqual(colors, [{ kind: 'rgb', r: 6, g: 182, b: 212 }])
     }
@@ -386,8 +387,62 @@ test('TTFT 显示两位小数，等待和异常值显示占位值', () => {
                     ttft: { elapsedMs, waiting },
                 },
                 theme,
-            ).includes(`TTFT: ${expected} ⌛️`),
+            )
+                .replace(/\s+/gu, ' ')
+                .includes(`TTFT: ${expected} ⌛️`),
         )
+    }
+})
+
+test('数值增长或占位值变为实测值时，指标标签保持在固定列', () => {
+    const theme = {
+        fg: (_color: string, text: string) => text,
+        style: (text: string) => text,
+    }
+    for (const columns of [120, 80, 79, 60, 48]) {
+        const positions = [undefined, 1, 99.9, 999.9, 9999.9].map((tps) => {
+            const text = renderStatus(
+                {
+                    tps,
+                    elapsedMs: 1_000,
+                    ...(tps === undefined
+                        ? {}
+                        : { ttft: { elapsedMs: 12_340, waiting: false } }),
+                },
+                theme,
+                columns,
+            )
+            assert.ok(visibleWidth(text) <= columns)
+            return ['TTFT:', 'TS:'].map((label) =>
+                visibleWidth(text.slice(0, text.indexOf(label))),
+            )
+        })
+        for (const position of positions)
+            assert.deepEqual(position, positions[0])
+    }
+})
+
+test('窄终端逐步精简图标、单位和指标，保留总耗时且不超过可用宽度', () => {
+    const theme = {
+        fg: (_color: string, text: string) => text,
+        style: (text: string) => text,
+    }
+    const snapshot = {
+        tps: 50,
+        elapsedMs: 155_000,
+        ttft: { elapsedMs: 1_230, waiting: false },
+    }
+    const full = renderStatus(snapshot, theme, 80)
+    assert.match(full, /⚡️.*tok\/s.*🚀.*⌛️/u)
+    const compact = renderStatus(snapshot, theme, 60)
+    assert.match(compact, /^TPS: 50\.0\s+TTFT: 1\.23s\s+TS: 2m35s$/u)
+    const brief = renderStatus(snapshot, theme, 35)
+    assert.match(brief, /^TPS: 50\.0\s+TS: 2m35s$/u)
+    assert.equal(renderStatus(snapshot, theme, 20), 'TS: 2m35s')
+    for (let width = 0; width <= 120; width++) {
+        const text = renderStatus(snapshot, theme, width)
+        assert.ok(visibleWidth(text) <= width, `${width}: ${text}`)
+        if (width >= 9) assert.match(text, /TS: 2m35s$/)
     }
 })
 
