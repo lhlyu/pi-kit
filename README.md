@@ -38,6 +38,6 @@ pi install npm:@lhlyu/pi-kit
 }
 ```
 
-设置 `RELAY_API_KEY` 环境变量后，重启 Pi 或执行 `/reload`，再用 `/model` 选择模型。模型列表过期时自动刷新。
+设置 `RELAY_API_KEY` 环境变量后，重启 Pi 或执行 `/reload`，再用 `/model` 选择模型。已有缓存时先启动，过期列表在后台刷新。
 
 更多说明：[模型发现配置](docs/model-discovery.md) · [状态栏](docs/status.md)。

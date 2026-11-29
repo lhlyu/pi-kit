@@ -105,6 +105,8 @@ export interface DiscoveryOptions {
     now?: () => number
     debug?: boolean
     warn?: (message: string) => void
+    // 有缓存时立即注册；调用方在 session_start 后刷新过期的 Provider。
+    deferRefresh?: (provider: string) => void
     // 会话启动后复用宿主认证，确保 /login、/logout 和运行时密钥立即生效。
     getAuth?: (
         name: string,
@@ -467,6 +469,11 @@ export async function discoverProviders(
                         60_000
                 let ids = cached?.ids
                 let checkedAt = cached?.checkedAt
+                const isFresh = () => {
+                    const age =
+                        checkedAt === undefined ? Infinity : now() - checkedAt
+                    return age >= 0 && age < cacheTtlMs
+                }
                 const models = () =>
                     matchModels(
                         ids ?? [],
@@ -482,13 +489,7 @@ export async function discoverProviders(
                     getAuth?: DiscoveryOptions['getAuth'],
                 ) => {
                     signal.throwIfAborted()
-                    const age =
-                        checkedAt === undefined ? Infinity : now() - checkedAt
-                    if (
-                        offline ||
-                        !allowNetwork ||
-                        (!force && age >= 0 && age < cacheTtlMs)
-                    )
+                    if (offline || !allowNetwork || (!force && isFresh()))
                         return models()
 
                     if (remoteHttp && !config.allowInsecureHttp)
@@ -560,7 +561,10 @@ export async function discoverProviders(
                     return models()
                 }
                 try {
-                    registration.models = await refresh(true)
+                    registration.models =
+                        cached && options.deferRefresh
+                            ? models()
+                            : await refresh(true)
                 } catch (error) {
                     registration.models = models()
                     warnFailure(
@@ -592,6 +596,8 @@ export async function discoverProviders(
                     }
                 }
                 pi.registerProvider(name, registration)
+                if (cached && !offline && !isFresh())
+                    options.deferRefresh?.(name)
             } catch (error) {
                 warnFailure(label, '配置或注册失败，跳过模型发现', error)
             }
