@@ -51,26 +51,19 @@ function appendActivity(
     columns: number,
     elapsedMs: number,
 ): string {
-    const pad = (text: string, width: number) =>
-        text + '\u00a0'.repeat(Math.max(0, width - visibleWidth(text)))
     const stableMetrics =
         metrics +
         '\u00a0'.repeat(Math.max(0, 6 - formatDuration(elapsedMs).length))
-    const duration = ` · ${pad(formatDuration(now - activity.startedAt), 6)}`
-    const available = Math.min(
-        visibleWidth(RUNNING_PREFIX) + TOOL_LABEL_LIMIT,
-        columns - visibleWidth(stableMetrics + ACTIVITY_SEPARATOR + duration),
-    )
+    const duration = ` · ${formatDuration(now - activity.startedAt)}`
+    const available =
+        columns - visibleWidth(stableMetrics + ACTIVITY_SEPARATOR + duration)
     if (available < 4) return metrics
 
     const prefix =
         isTool && columns >= 80 && available >= visibleWidth(RUNNING_PREFIX) + 5
             ? RUNNING_PREFIX
             : ''
-    const label = pad(
-        truncateLabel(prefix + activity.label, available),
-        available,
-    )
+    const label = truncateLabel(prefix + activity.label, available)
     return `${stableMetrics}${ACTIVITY_SEPARATOR}${label}${duration}`
 }
 

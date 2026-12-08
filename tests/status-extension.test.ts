@@ -172,30 +172,30 @@ test('依次显示模型等待、生成和命令耗时，工具结束后清除',
     h.emit('agent_start')
     h.emit('turn_start')
     h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', / │ 等待模型响应\s+· 1s\s*$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 等待模型响应 · 1s$/)
 
     h.emit('message_update', {
         assistantMessageEvent: { type: 'toolcall_delta', delta: 'x' },
     })
     h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', / │ 模型生成中\s+· 1s\s*$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 模型生成中 · 1s$/)
     h.emit('message_end', { message: { role: 'assistant' } })
     h.emit('tool_execution_start', {
         toolCallId: 'bash-1',
         toolName: 'bash',
         args: { command: 'npm test' },
     })
-    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 npm test\s+· 0s\s*$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 npm test · 0s$/)
     h.tick(42_000)
     assert.match(
         h.updates.at(-1) ?? '',
-        /^⚡️.*TPS: .*TTFT: .*TS: 44s\s+│ 正在运行 npm test\s+· 42s\s*$/,
+        /^⚡️.*TPS: .*TTFT: .*TS: 44s\s+│ 正在运行 npm test · 42s$/,
     )
 
     h.emit('tool_execution_end', { toolCallId: 'bash-1', isError: true })
     assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 44s$/)
     h.emit('turn_start')
-    assert.match(h.updates.at(-1) ?? '', / │ 等待模型响应\s+· 0s\s*$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 等待模型响应 · 0s$/)
     h.emit('agent_settled', { aborted: true })
     assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 44s$/)
 })
@@ -220,15 +220,15 @@ test('并行和嵌套调用显示仍在运行的工具，收起长命令', (t) =
     })
     assert.match(
         h.updates.at(-1) ?? '',
-        / │ 正在运行 npm test && echo a-very…\s+· 0s\s*$/,
+        / │ 正在运行 npm test && echo a-very… · 0s$/,
     )
     h.emit('tool_execution_start', { toolCallId: 'read-1', toolName: 'read' })
-    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 read\s+· 0s\s*$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 read · 0s$/)
     h.emit('tool_execution_end', { toolCallId: 'parent/1' })
-    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 read\s+· 0s\s*$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 read · 0s$/)
     h.tick(1_000)
     h.emit('tool_execution_end', { toolCallId: 'read-1' })
-    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 codemode\s+· 2s\s*$/)
+    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 codemode · 2s$/)
 
     h.emit('agent_settled', { aborted: true })
     assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 2s$/)
@@ -253,7 +253,7 @@ test('缩窄终端后收起命令预览，保留行尾计时', (t) => {
     h.tick(42_000)
     const wide = h.updates.at(-1) ?? ''
     assert.ok(visibleWidth(wide) <= 80)
-    assert.match(wide, /TS: 42s\s+│ 正在运行 npm test.*…\s+· 42s\s*$/)
+    assert.match(wide, /TS: 42s\s+│ 正在运行 npm test.*… · 42s$/)
 
     h.setColumns(60)
     h.emit('tool_execution_start', null)
@@ -261,10 +261,10 @@ test('缩窄终端后收起命令预览，保留行尾计时', (t) => {
     h.tick(1_000)
     const narrow = h.updates.at(-1) ?? ''
     assert.ok(visibleWidth(narrow) <= 60)
-    assert.match(narrow, /TS: 43s\s+│ npm test.*…\s+· 43s\s*$/)
+    assert.match(narrow, /TS: 43s\s+│ npm test.*… · 43s$/)
 })
 
-test('等待、生成和工具阶段切换，以及秒数位数变化时，状态与计时保持列对齐', (t) => {
+test('等待、生成和工具阶段切换，以及秒数位数变化时，指标与分隔符保持列对齐', (t) => {
     const h = harness(t)
     h.emit('agent_start')
     h.emit('turn_start')
@@ -285,11 +285,12 @@ test('等待、生成和工具阶段切换，以及秒数位数变化时，状�
     h.tick(60_000)
     lines.push(h.updates.at(-1)!)
     const positions = (line: string) =>
-        ['TTFT:', 'TS:', '│', '·'].map((label) =>
+        ['TTFT:', 'TS:', '│'].map((label) =>
             visibleWidth(line.slice(0, line.indexOf(label))),
         )
     for (const line of lines) {
         assert.deepEqual(positions(line), positions(lines[0]!))
+        assert.match(line, /[^\s] · \d+[smh]/)
         assert.ok(visibleWidth(line) <= 120)
     }
 })
@@ -1054,7 +1055,7 @@ test('后台子任务运行期间 TS 继续计时，最后一个任务结束后�
     })
     h.emit('agent_settled')
     h.tick(2_000)
-    assert.match(h.updates.at(-1) ?? '', /TS: 3s\s+│ 等待后台任务\s+· 2s\s*$/)
+    assert.match(h.updates.at(-1) ?? '', /TS: 3s\s+│ 等待后台任务 · 2s$/)
 
     h.emitEvent('subagent:async-complete', {
         id: 'run-1',
@@ -1141,7 +1142,7 @@ test('多个后台任务全部结束才冻结；其他会话的任务不影响�
         triggerTurn: false,
     })
     h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', /TS: 2s\s+│ 等待后台任务\s+· 1s\s*$/)
+    assert.match(h.updates.at(-1) ?? '', /TS: 2s\s+│ 等待后台任务 · 1s$/)
     h.emitEvent('subagent:async-complete', {
         id: 'run-2',
         sessionId: 'session-1',
@@ -1236,7 +1237,7 @@ test('后台事件用会话文件路径标识时也能继续计时', (t) => {
     h.tick(1_000)
     h.emit('agent_settled')
     h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', /TS: 2s\s+│ 等待后台任务\s+· 1s\s*$/)
+    assert.match(h.updates.at(-1) ?? '', /TS: 2s\s+│ 等待后台任务 · 1s$/)
     h.emitEvent('subagent:async-complete', {
         id: 'run-1',
         sessionId: '/tmp/session.jsonl',
