@@ -1,7 +1,7 @@
 {
   "name": "@lhlyu/pi-kit",
   "version": "0.3.2",
-  "description": "Pi Coding Agent 的模型自动发现与终端状态栏扩展",
+  "description": "Pi Coding Agent 的模型自动发现、终端状态栏与会话任务看板扩展",
   "type": "module",
   "license": "MIT",
   "author": "lhlyu",
@@ -32,6 +32,7 @@
   "pi": {
     "extensions": [
       "./src/status-extension.ts",
+      "./src/board-extension.ts",
       "./src/discovery-extension.ts"
     ]
   },
