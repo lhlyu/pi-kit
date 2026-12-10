@@ -118,8 +118,6 @@ test('工厂只注册必要事件，不启动计时器或提供配置命令', (t
             'turn_start',
             'message_update',
             'message_end',
-            'tool_execution_start',
-            'tool_execution_end',
             'agent_settled',
             'session_shutdown',
         ],
@@ -167,104 +165,7 @@ test('空闲或结束后调整终端宽度立即重排，重复初始化和关�
     assert.equal(h.updates.length, count)
 })
 
-test('依次显示模型等待、生成和命令耗时，工具结束后清除', (t) => {
-    const h = harness(t)
-    h.emit('agent_start')
-    h.emit('turn_start')
-    h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', / │ 等待模型响应 · 1s$/)
-
-    h.emit('message_update', {
-        assistantMessageEvent: { type: 'toolcall_delta', delta: 'x' },
-    })
-    h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', / │ 模型生成中 · 1s$/)
-    h.emit('message_end', { message: { role: 'assistant' } })
-    h.emit('tool_execution_start', {
-        toolCallId: 'bash-1',
-        toolName: 'bash',
-        args: { command: 'npm test' },
-    })
-    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 npm test · 0s$/)
-    h.tick(42_000)
-    assert.match(
-        h.updates.at(-1) ?? '',
-        /^⚡️.*TPS: .*TTFT: .*TS: 44s\s+│ 正在运行 npm test · 42s$/,
-    )
-
-    h.emit('tool_execution_end', { toolCallId: 'bash-1', isError: true })
-    assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 44s$/)
-    h.emit('turn_start')
-    assert.match(h.updates.at(-1) ?? '', / │ 等待模型响应 · 0s$/)
-    h.emit('agent_settled', { aborted: true })
-    assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 44s$/)
-})
-
-test('并行和嵌套调用显示仍在运行的工具，收起长命令', (t) => {
-    const h = harness(t)
-    h.emit('agent_start')
-    h.emit('tool_execution_start', {
-        toolCallId: 'parent',
-        toolName: 'codemode',
-        args: { code: 'long script' },
-    })
-    h.tick(1_000)
-    h.emit('tool_execution_start', {
-        toolCallId: 'parent/1',
-        parentToolCallId: 'parent',
-        toolName: 'bash',
-        args: {
-            command:
-                '\x1b[31mnpm\x1b[0m\ttest\u202e\n&& echo a-very-long-argument',
-        },
-    })
-    assert.match(
-        h.updates.at(-1) ?? '',
-        / │ 正在运行 npm test && echo a-very… · 0s$/,
-    )
-    h.emit('tool_execution_start', { toolCallId: 'read-1', toolName: 'read' })
-    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 read · 0s$/)
-    h.emit('tool_execution_end', { toolCallId: 'parent/1' })
-    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 read · 0s$/)
-    h.tick(1_000)
-    h.emit('tool_execution_end', { toolCallId: 'read-1' })
-    assert.match(h.updates.at(-1) ?? '', / │ 正在运行 codemode · 2s$/)
-
-    h.emit('agent_settled', { aborted: true })
-    assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 2s$/)
-    h.emit('tool_execution_start', {
-        toolCallId: 'late',
-        toolName: 'bash',
-        args: { command: 'npm test' },
-    })
-    h.emit('agent_start')
-    assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 0s$/)
-})
-
-test('缩窄终端后收起命令预览，保留行尾计时', (t) => {
-    const h = harness(t)
-    h.setColumns(80)
-    h.emit('agent_start')
-    h.emit('tool_execution_start', {
-        toolCallId: 'bash-1',
-        toolName: 'bash',
-        args: { command: 'npm test && echo 一二三四五六七八九十' },
-    })
-    h.tick(42_000)
-    const wide = h.updates.at(-1) ?? ''
-    assert.ok(visibleWidth(wide) <= 80)
-    assert.match(wide, /TS: 42s\s+│ 正在运行 npm test.*… · 42s$/)
-
-    h.setColumns(60)
-    h.emit('tool_execution_start', null)
-    h.emit('tool_execution_end', null)
-    h.tick(1_000)
-    const narrow = h.updates.at(-1) ?? ''
-    assert.ok(visibleWidth(narrow) <= 60)
-    assert.match(narrow, /TS: 43s\s+│ npm test.*… · 43s$/)
-})
-
-test('等待、生成和工具阶段切换，以及秒数位数变化时，指标与分隔符保持列对齐', (t) => {
+test('指标在数值变化与时长位数增加时保持列对齐，不显示右侧活动', (t) => {
     const h = harness(t)
     h.emit('agent_start')
     h.emit('turn_start')
@@ -276,21 +177,15 @@ test('等待、生成和工具阶段切换，以及秒数位数变化时，指�
     })
     h.tick(1_000)
     lines.push(h.updates.at(-1)!)
-    h.emit('tool_execution_start', {
-        toolCallId: 'bash-1',
-        toolName: 'bash',
-        args: { command: 'npm test' },
-    })
-    lines.push(h.updates.at(-1)!)
     h.tick(60_000)
     lines.push(h.updates.at(-1)!)
     const positions = (line: string) =>
-        ['TTFT:', 'TS:', '│'].map((label) =>
+        ['TTFT:', 'TS:'].map((label) =>
             visibleWidth(line.slice(0, line.indexOf(label))),
         )
     for (const line of lines) {
         assert.deepEqual(positions(line), positions(lines[0]!))
-        assert.match(line, /[^\s] · \d+[smh]/)
+        assert.doesNotMatch(line, /│/)
         assert.ok(visibleWidth(line) <= 120)
     }
 })
@@ -298,22 +193,17 @@ test('等待、生成和工具阶段切换，以及秒数位数变化时，指�
 test('运行中缩窄和恢复终端，优先保留指标与耗时且不会新增刷新计时器', (t) => {
     const h = harness(t)
     h.emit('agent_start')
-    h.emit('tool_execution_start', {
-        toolCallId: 'bash-1',
-        toolName: 'bash',
-        args: { command: 'npm test && echo 一二三四五六七八九十' },
-    })
     for (const width of [120, 80, 60, 48, 35, 28, 20, 12, 120]) {
         h.setColumns(width)
         h.tick(1_000)
         const line = h.updates.at(-1)!
         assert.ok(visibleWidth(line) <= width, `${width}: ${line}`)
-        assert.match(line, /TS: \d+s/)
+        assert.match(line, /TS: \d+s$/)
+        assert.doesNotMatch(line, /│/)
         if (width >= 28) assert.match(line, /TPS:/)
         if (width >= 48) assert.match(line, /TTFT:/)
     }
     assert.equal(h.intervals.mock.callCount(), 1)
-    assert.match(h.updates.at(-1)!, /正在运行 npm test/)
 })
 
 test('等待首字时持续计时，结束后强制更新且停止计时器', (t) => {
@@ -646,12 +536,6 @@ for (const mode of ['rpc', 'json', 'print'] as const) {
         h.emit('message_end', {
             message: { role: 'assistant', usage: { output: 10 } },
         })
-        h.emit('tool_execution_start', {
-            toolCallId: 'bash-1',
-            toolName: 'bash',
-            args: { command: 'npm test' },
-        })
-        h.emit('tool_execution_end', { toolCallId: 'bash-1' })
         h.emit('agent_end')
         h.emit('agent_settled')
         h.emit('session_shutdown')
@@ -1055,7 +939,7 @@ test('后台子任务运行期间 TS 继续计时，最后一个任务结束后�
     })
     h.emit('agent_settled')
     h.tick(2_000)
-    assert.match(h.updates.at(-1) ?? '', /TS: 3s\s+│ 等待后台任务 · 2s$/)
+    assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 3s$/)
 
     h.emitEvent('subagent:async-complete', {
         id: 'run-1',
@@ -1142,7 +1026,7 @@ test('多个后台任务全部结束才冻结；其他会话的任务不影响�
         triggerTurn: false,
     })
     h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', /TS: 2s\s+│ 等待后台任务 · 1s$/)
+    assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 2s$/)
     h.emitEvent('subagent:async-complete', {
         id: 'run-2',
         sessionId: 'session-1',
@@ -1165,6 +1049,7 @@ test('会话切换和关闭清理后台状态，迟到或异常事件不影响�
     h.tick(1_000)
     h.emit('agent_settled')
     h.emit('session_shutdown')
+    assert.equal(h.eventHandlers.size, 0)
     h.emitEvent('subagent:async-complete', {
         id: 'run-1',
         sessionId: 'session-1',
@@ -1173,10 +1058,22 @@ test('会话切换和关闭清理后台状态，迟到或异常事件不影响�
 
     h.setSessionId('session-2')
     h.emit('session_start')
+    assert.equal(h.eventHandlers.size, 2)
     h.emit('agent_start')
+    h.emitEvent('subagent:async-started', {
+        id: 'run-2',
+        sessionId: 'session-2',
+    })
     h.tick(1_000)
     h.emit('agent_settled')
-    assert.match(h.updates.at(-1) ?? '', /TS: 1s$/)
+    h.tick(1_000)
+    assert.match(h.updates.at(-1) ?? '', /TS: 2s$/)
+    h.emitEvent('subagent:async-complete', {
+        id: 'run-2',
+        sessionId: 'session-2',
+        triggerTurn: false,
+    })
+    assert.match(h.updates.at(-1) ?? '', /TS: 2s$/)
     assert.doesNotThrow(() => h.emitEvent('subagent:async-started', null))
     assert.doesNotThrow(() => h.emitEvent('subagent:async-complete', {}))
 })
@@ -1237,7 +1134,7 @@ test('后台事件用会话文件路径标识时也能继续计时', (t) => {
     h.tick(1_000)
     h.emit('agent_settled')
     h.tick(1_000)
-    assert.match(h.updates.at(-1) ?? '', /TS: 2s\s+│ 等待后台任务 · 1s$/)
+    assert.match(h.updates.at(-1) ?? '', /^⚡️.*TS: 2s$/)
     h.emitEvent('subagent:async-complete', {
         id: 'run-1',
         sessionId: '/tmp/session.jsonl',

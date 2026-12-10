@@ -2,12 +2,7 @@ import type {
     ExtensionAPI,
     ExtensionContext,
 } from '@earendil-works/pi-coding-agent'
-import {
-    stripTerminalSequences,
-    truncateToWidth,
-    visibleWidth,
-} from '@earendil-works/pi-tui'
-import { formatDuration, renderStatus, RoundStats } from './status.ts'
+import { renderStatus, RoundStats } from './status.ts'
 
 const STATUS_KEY = 'pi-kit:stats'
 // 按需合并到约 30 FPS，不启动持续的高频刷新循环。
@@ -17,55 +12,6 @@ const RENDER_INTERVAL_MS = 33
 const WAKE_GRACE_MS = 5_000
 const BACKGROUND_STARTED_EVENT = 'subagent:async-started'
 const BACKGROUND_COMPLETE_EVENT = 'subagent:async-complete'
-const TOOL_LABEL_LIMIT = 24
-const TOOL_PREVIEW_LENGTH = 512
-const RUNNING_PREFIX = '正在运行 '
-const ACTIVITY_SEPARATOR = ' │ '
-
-interface Activity {
-    label: string
-    startedAt: number
-}
-
-function truncateLabel(text: string, width: number): string {
-    return stripTerminalSequences(truncateToWidth(text, width, '…'))
-}
-
-function compactToolLabel(text: string): string {
-    const preview = stripTerminalSequences(text.slice(0, TOOL_PREVIEW_LENGTH))
-        .replace(/[\p{Bidi_Control}\p{Cs}]/gu, '')
-        .replace(/[\s\p{Cc}]+/gu, ' ')
-        .trim()
-    if (!preview) return ''
-    return truncateLabel(
-        text.length > TOOL_PREVIEW_LENGTH ? `${preview}…` : preview,
-        TOOL_LABEL_LIMIT,
-    )
-}
-
-function appendActivity(
-    metrics: string,
-    activity: Activity,
-    now: number,
-    isTool: boolean,
-    columns: number,
-    elapsedMs: number,
-): string {
-    const stableMetrics =
-        metrics +
-        '\u00a0'.repeat(Math.max(0, 6 - formatDuration(elapsedMs).length))
-    const duration = ` · ${formatDuration(now - activity.startedAt)}`
-    const available =
-        columns - visibleWidth(stableMetrics + ACTIVITY_SEPARATOR + duration)
-    if (available < 4) return metrics
-
-    const prefix =
-        isTool && columns >= 80 && available >= visibleWidth(RUNNING_PREFIX) + 5
-            ? RUNNING_PREFIX
-            : ''
-    const label = truncateLabel(prefix + activity.label, available)
-    return `${stableMetrics}${ACTIVITY_SEPARATOR}${label}${duration}`
-}
 
 export default function piKit(pi: ExtensionAPI): void {
     let stats = new RoundStats()
@@ -76,13 +22,13 @@ export default function piKit(pi: ExtensionAPI): void {
     let lastRender = -Infinity
     let isShutdown = false
     let agentActive = false
-    let phase: Activity | undefined
-    const runningTools = new Map<string, Activity>()
     // pi-subagents 用会话文件路径（存在时）标识会话，状态栏同时记录 ID 和路径。
     let sessionIdentities = new Set<string>()
     let lastCtx: ExtensionContext | undefined
     // 同一进程里可能同时运行多个会话；只统计当前会话启动的后台任务。
     const backgroundRuns = new Set<string>()
+    let offStarted: (() => void) | undefined
+    let offComplete: (() => void) | undefined
 
     const cancelPendingRender = () => {
         clearTimeout(pendingRender)
@@ -115,7 +61,6 @@ export default function piKit(pi: ExtensionAPI): void {
 
     const finishRound = (ctx: ExtensionContext, at = performance.now()) => {
         stopTimer()
-        phase = undefined
         stats.finish(at)
         render(ctx, true)
     }
@@ -151,15 +96,6 @@ export default function piKit(pi: ExtensionAPI): void {
             return
         backgroundRuns.add(data.id)
         clearWakeTimer()
-        if (stats.isRunning && lastCtx) {
-            if (!agentActive) {
-                phase ??= {
-                    label: '等待后台任务',
-                    startedAt: performance.now(),
-                }
-            }
-            render(lastCtx, true)
-        }
     }
 
     const backgroundComplete = (payload: unknown) => {
@@ -170,11 +106,7 @@ export default function piKit(pi: ExtensionAPI): void {
 
         const ctx = lastCtx
         if (!ctx || ctx.mode !== 'tui' || isShutdown || !stats.isRunning) return
-        if (backgroundRuns.size > 0) {
-            render(ctx, true)
-            return
-        }
-        if (!agentActive) phase = undefined
+        if (backgroundRuns.size > 0) return
 
         // 子任务完成后父任务通常会被唤醒并继续；总耗时不应在此期间断掉。
         if (data.triggerTurn !== false) {
@@ -202,12 +134,10 @@ export default function piKit(pi: ExtensionAPI): void {
             )
             wakeTimer = current
             current.unref()
-            render(ctx, true)
             return
         }
 
-        if (agentActive) render(ctx, true)
-        else finishRound(ctx)
+        if (!agentActive) finishRound(ctx)
     }
 
     const isActive = (ctx: ExtensionContext) =>
@@ -235,21 +165,10 @@ export default function piKit(pi: ExtensionAPI): void {
         const width = process.stdout.columns || Number(process.env.COLUMNS)
         const columns =
             Number.isFinite(width) && width > 0 ? Math.floor(width) : 80
-        const snapshot = stats.snapshot(now)
-        const metrics = renderStatus(snapshot, ctx.ui.theme, columns)
-        const tool = [...runningTools.values()].at(-1)
-        const activity = tool ?? phase
-        const status = activity
-            ? appendActivity(
-                  metrics,
-                  activity,
-                  now,
-                  tool !== undefined,
-                  columns,
-                  snapshot.elapsedMs,
-              )
-            : metrics
-        ctx.ui.setStatus(STATUS_KEY, status)
+        ctx.ui.setStatus(
+            STATUS_KEY,
+            renderStatus(stats.snapshot(now), ctx.ui.theme, columns),
+        )
         lastRender = now
     }
 
@@ -257,18 +176,35 @@ export default function piKit(pi: ExtensionAPI): void {
         if (lastCtx) render(lastCtx, true)
     })
 
+    const bindBackgroundEvents = () => {
+        offStarted ??= pi.events?.on?.(
+            BACKGROUND_STARTED_EVENT,
+            safelyEvent(backgroundStarted),
+        )
+        offComplete ??= pi.events?.on?.(
+            BACKGROUND_COMPLETE_EVENT,
+            safelyEvent(backgroundComplete),
+        )
+    }
+
+    const unbindBackgroundEvents = () => {
+        offStarted?.()
+        offComplete?.()
+        offStarted = undefined
+        offComplete = undefined
+    }
+
     pi.on(
         'session_start',
         safely((_event, ctx) => {
             process.stdout.removeListener('resize', onResize)
             if (ctx.mode === 'tui') process.stdout.on('resize', onResize)
+            bindBackgroundEvents()
             lastCtx = ctx
             stopTimer()
             clearWakeTimer()
             backgroundRuns.clear()
-            runningTools.clear()
             agentActive = false
-            phase = undefined
             const identities = new Set<string>()
             try {
                 const manager = ctx.sessionManager as {
@@ -294,7 +230,6 @@ export default function piKit(pi: ExtensionAPI): void {
         safely((_event, ctx) => {
             lastCtx = ctx
             agentActive = true
-            phase = undefined
             clearWakeTimer()
             if (ctx.mode !== 'tui' || isShutdown) return
             // 自动重试仍属于同一轮，保留统计和已有计时器。
@@ -319,9 +254,7 @@ export default function piKit(pi: ExtensionAPI): void {
         safely((_event, ctx) => {
             // 无流式内容时，message_start 可能直到请求完成才派发。
             if (!agentActive || !isActive(ctx)) return
-            const now = performance.now()
-            stats.prepareMessage(now)
-            phase = { label: '等待模型响应', startedAt: now }
+            stats.prepareMessage(performance.now())
             render(ctx, true)
         }),
     )
@@ -343,9 +276,6 @@ export default function piKit(pi: ExtensionAPI): void {
                         stats.recordDelta(now, event.delta)
                     break
             }
-            if (hasDelta && phase?.label !== '模型生成中') {
-                phase = { label: '模型生成中', startedAt: now }
-            }
             const usageUpdated =
                 'partial' in event
                     ? stats.recordUsage(event.partial?.usage?.output, now)
@@ -361,41 +291,7 @@ export default function piKit(pi: ExtensionAPI): void {
             if (!agentActive || !isActive(ctx) || message?.role !== 'assistant')
                 return
             // 按消息校准，避免多次工具调用后的累计 usage 被重复计算。
-            phase = undefined
             stats.endMessage(message.usage?.output, performance.now())
-            render(ctx, true)
-        }),
-    )
-
-    pi.on(
-        'tool_execution_start',
-        safely((event, ctx) => {
-            if (
-                !agentActive ||
-                !isActive(ctx) ||
-                typeof event?.toolCallId !== 'string' ||
-                typeof event.toolName !== 'string'
-            )
-                return
-            const { toolCallId, toolName, args } = event
-            const command = asRecord(args)?.command
-            const target =
-                toolName === 'bash' && typeof command === 'string'
-                    ? compactToolLabel(command)
-                    : ''
-            runningTools.set(toolCallId, {
-                label: target || compactToolLabel(toolName) || '工具',
-                startedAt: performance.now(),
-            })
-            render(ctx, true)
-        }),
-    )
-
-    pi.on(
-        'tool_execution_end',
-        safely((event, ctx) => {
-            if (!isActive(ctx) || !runningTools.delete(event?.toolCallId))
-                return
             render(ctx, true)
         }),
     )
@@ -407,22 +303,13 @@ export default function piKit(pi: ExtensionAPI): void {
         safely((_event, ctx) => {
             lastCtx = ctx
             agentActive = false
-            runningTools.clear()
-            phase = undefined
             if (!isActive(ctx)) {
                 stopTimer()
                 return
             }
             if (backgroundRuns.size > 0 || wakeTimer !== undefined) {
-                if (backgroundRuns.size > 0) {
-                    phase = {
-                        label: '等待后台任务',
-                        startedAt: performance.now(),
-                    }
-                }
                 // 完成事件也可能先于父任务 settled；给批量通知留出同样的唤醒窗口。
                 if (wakeTimer !== undefined) pendingFinishAt = performance.now()
-                render(ctx, true)
                 return
             }
             finishRound(ctx)
@@ -436,10 +323,9 @@ export default function piKit(pi: ExtensionAPI): void {
             lastCtx = ctx
             isShutdown = true
             agentActive = false
-            phase = undefined
-            runningTools.clear()
             backgroundRuns.clear()
             clearWakeTimer()
+            unbindBackgroundEvents()
             sessionIdentities = new Set()
             stopTimer()
             if (ctx.mode === 'tui') ctx.ui.setStatus(STATUS_KEY, undefined)
@@ -447,6 +333,5 @@ export default function piKit(pi: ExtensionAPI): void {
     )
 
     // 必须放在最后注册，保证函数声明都已初始化。
-    pi.events.on(BACKGROUND_STARTED_EVENT, safelyEvent(backgroundStarted))
-    pi.events.on(BACKGROUND_COMPLETE_EVENT, safelyEvent(backgroundComplete))
+    bindBackgroundEvents()
 }
